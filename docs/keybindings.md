@@ -64,14 +64,18 @@ Leader = `空格`，LocalLeader = `\`。
 
 ## 会话管理
 
-详见 [session-system.md](session-system.md)。
+详见 [session-system.md](session-system.md)。`:cd` 为纯切换目录；
+落在有会话的目录时会收到提示，`:SessionGoto` 手动加载。
 
 | 键位 | 作用 |
 |---|---|
-| `<leader>Ss` | 选择并切换会话 |
-| `<leader>Sn` | 新建会话 |
-| `<leader>Sd` | 删除当前会话（含未保存审阅流） |
-| `<leader>SD` | 删除其他会话（选择器） |
+| `<leader>Ss` / `:SessionSwitch` | 选择并切换会话 |
+| `<leader>Sg` / `:SessionGoto [dir]` | 加载当前/指定目录的会话 |
+| `<leader>Sl` / `:SessionList` | 非交互列出全部会话 |
+| `<leader>Sn` / `:SessionNew [dir]` | 新建会话 |
+| `<leader>Sd` / `:SessionDelete` | 删除当前会话（含未保存审阅流） |
+| `<leader>SD` / `:SessionDelete!` | 删除其他会话（选择器） |
+| `:SessionMax [n]` | 查看/设置数量上限 |
 
 ## 跳转（flash.nvim）
 

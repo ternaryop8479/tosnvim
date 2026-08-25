@@ -21,6 +21,9 @@ M.state = {
 	dirty = false, -- 本生命周期内是否发生过文本修改/写盘
 }
 
+-- 抑制 DirChanged 提示（会话切换/退出落盘自身引发的 chdir 不算"用户换目录"）
+M._quiet = false
+
 -- 测试钩子：注入后替代 confirm，使交互决策可确定性验证
 M._confirm_stub = nil
 
@@ -297,6 +300,7 @@ function M.open(dir, opts)
 		return
 	end
 
+	M._quiet = true -- 切换引发的 chdir 不触发 DirChanged 提示
 	persist_active_if_dirty()
 	teardown()
 
@@ -312,6 +316,9 @@ function M.open(dir, opts)
 
 	M.state.active_root = dir
 	M.state.dirty = false
+	vim.defer_fn(function()
+		M._quiet = false
+	end, 200)
 	M.evict()
 
 	if not opts.silent then
@@ -398,58 +405,55 @@ function M.delete_by_picker()
 end
 
 -- ===== cd 家族 =====
+-- 设计决定：:cd 回归原生语义（仅换工作目录），与会话系统完全解耦。
+-- 会话的加载只有显式入口：:SessionSwitch / :SessionGoto / 欢迎页按钮。
 
---- :cd 智能路由：有会话→切换；git 根→新建；否则临时换目录
-function M.smart_cd(dir)
-	dir = M.normalize(dir)
-	if vim.fn.isdirectory(dir) == 0 then
-		vim.notify(("[session] not a directory: %s"):format(dir), vim.log.levels.ERROR)
+--- 加载【当前工作目录】的会话；无会话时提示
+function M.open_here()
+	local dir = M.normalize(vim.fn.getcwd())
+	if not M.newest_entry_for_dir(dir) then
+		vim.notify("[session] no session for current directory", vim.log.levels.WARN)
 		return
 	end
-	if #entries_for_dir(dir) > 0 then
-		M.open(dir)
-		return
-	end
-	local top = vim.fn.systemlist({ "git", "-C", dir, "rev-parse", "--show-toplevel" })
-	if vim.v.shell_error == 0 and top[1] and M.same_path(top[1], dir) then
-		M.open(dir)
-		return
-	end
-	M.cd_keep(dir)
+	M.open(dir)
 end
 
---- 仅临时换目录：会话保持原根，重启后仍回到会话根
-function M.cd_keep(dir)
-	vim.cmd.cd(dir)
-	vim.notify(("[session] temp cwd -> %s (session root unchanged)"):format(M.normalize(dir)), vim.log.levels.INFO)
-end
-
---- :cdw 会话搬家：仅更新名册中的根目录字段，buffer 与内容文件原样保留
-function M.cd_move(dir)
-	dir = M.normalize(dir)
-	if vim.fn.isdirectory(dir) == 0 then
-		vim.notify(("[session] not a directory: %s"):format(dir), vim.log.levels.ERROR)
+--- 列出全部会话（非交互，单条通知）
+function M.list_notify()
+	local items = M.list()
+	if #items == 0 then
+		vim.notify("[session] no sessions yet", vim.log.levels.WARN)
 		return
 	end
-	local old_root = M.state.active_root
-	local adopted = old_root == nil
-	local entry = adopted and create_entry(dir) or entry_for_active()
-
-	if old_root and not M.same_path(old_root, dir) then
-		if entry then
-			entry.dir = dir
-			save_index()
-		end
-	elseif adopted then
-		save_index()
+	local lines = {}
+	for _, it in ipairs(items) do
+		lines[#lines + 1] = format_item(it)
 	end
+	vim.notify("Sessions:\n" .. table.concat(lines, "\n"), vim.log.levels.INFO)
+end
 
-	vim.cmd.cd(dir)
-	M.state.active_root = dir
-	vim.notify(
-		adopted and ("[session] adopted new root: %s"):format(dir) or ("[session] moved to %s (buffers kept)"):format(dir),
-		vim.log.levels.INFO
-	)
+--- 目录变更时的会话发现提示：落在有会话的目录时告知可 :SessionGoto 加载
+local function setup_dirchanged_notice(grp)
+	vim.api.nvim_create_autocmd("DirChanged", {
+		group = grp,
+		pattern = "*",
+		callback = function()
+			-- 会话切换/退出落盘自身引发的 chdir 不提示
+			if M._quiet then
+				return
+			end
+			local dir = M.normalize(vim.fn.getcwd())
+			local best = nil -- list 升序遍历，最终留下最新的匹配
+			for _, s in ipairs(M.list()) do
+				if M.same_path(s.dir, dir) then
+					best = s
+				end
+			end
+			if best then
+				vim.notify(("[session] found %s here — :SessionGoto to load"):format(format_item(best)), vim.log.levels.INFO)
+			end
+		end,
+	})
 end
 
 -- ===== 上限与 LRU 驱逐 =====
@@ -613,7 +617,7 @@ function M.setup()
 		end,
 	})
 
-	-- 退出落盘（替代 persistence 的无条件保存；非脏不产生任何文件）
+	-- 退出落盘（非脏不产生任何文件；替代旧 persistence 的无条件保存）
 	vim.api.nvim_create_autocmd("VimLeavePre", {
 		group = grp,
 		pattern = "*",
@@ -622,10 +626,30 @@ function M.setup()
 		end,
 	})
 
-	-- ===== 命令 =====
-	vim.api.nvim_create_user_command("Sessions", function()
+	-- 目录变更提示：落在有会话的目录时告知可 :SessionGoto 加载
+	setup_dirchanged_notice(grp)
+
+	-- ===== 命令（统一 Session 前缀）=====
+	vim.api.nvim_create_user_command("SessionSwitch", function()
 		M.pick()
 	end, { desc = "Pick and switch to a session" })
+
+	vim.api.nvim_create_user_command("SessionGoto", function(o)
+		if o.args == "" then
+			M.open_here()
+		else
+			local d = M.normalize(vim.fn.expand(o.args))
+			if not M.newest_entry_for_dir(d) then
+				vim.notify(("[session] no session for %s"):format(d), vim.log.levels.WARN)
+				return
+			end
+			M.open(d)
+		end
+	end, { nargs = "?", complete = "dir", desc = "Load the session of a directory (default: cwd)" })
+
+	vim.api.nvim_create_user_command("SessionList", function()
+		M.list_notify()
+	end, { desc = "List all sessions (notification)" })
 
 	vim.api.nvim_create_user_command("SessionNew", function(o)
 		local dir = o.args ~= "" and o.args or vim.fn.input("New session directory: ", vim.fn.getcwd() .. "/", "dir")
@@ -641,7 +665,7 @@ function M.setup()
 		if #existing > 0 then
 			local label = d .. (existing[1].branch and (" ⟨" .. existing[1].branch .. "⟩") or "")
 			vim.notify(
-				("[session] already exists for %s — use :Sessions or :cd to switch"):format(label),
+				("[session] already exists for %s — use :SessionSwitch or :SessionGoto"):format(label),
 				vim.log.levels.ERROR
 			)
 			return
@@ -690,33 +714,6 @@ function M.setup()
 		end
 	end, { nargs = "?", desc = "Show/set max session count (persisted)" })
 
-	vim.api.nvim_create_user_command("SmartCd", function(o)
-		if o.args == "" then
-			vim.cmd.cd()
-		else
-			M.smart_cd(vim.fn.expand(o.args))
-		end
-	end, { nargs = "?", complete = "dir", desc = ":cd with session awareness" })
-
-	vim.api.nvim_create_user_command("SmartCdMove", function(o)
-		if o.args == "" then
-			vim.notify("[session] :cdw requires a directory", vim.log.levels.WARN)
-		else
-			M.cd_move(vim.fn.expand(o.args))
-		end
-	end, { nargs = 1, complete = "dir", desc = ":cdw move current session root" })
-
-	local function abbrev_exact(from, to)
-		vim.cmd(("cnoreabbrev <expr> %s getcmdtype() == ':' && getcmdline() == '%s' ? '%s' : '%s'"):format(
-			from,
-			from,
-			to,
-			from
-		))
-	end
-	abbrev_exact("cd", "SmartCd")
-	abbrev_exact("cdw", "SmartCdMove")
-
 	M.evict()
 end
 
@@ -725,12 +722,14 @@ function M.persist_on_exit()
 	if not (M.state.active_root and M.is_dirty()) then
 		return -- 非脏：什么都不写，纯浏览自动丢弃
 	end
+	M._quiet = true -- 落盘的 chdir 不触发目录提示
 	M.fire_save_pre() -- 关树 / 清幻影 / chdir 回会话根
 	local root = M.normalize(M.state.active_root)
 	local entry = M.newest_entry_for_dir(root) or create_entry(root)
 	write_session(entry)
 	M.state.dirty = false
 	M.fire_save_post()
+	M._quiet = false
 end
 
 return M

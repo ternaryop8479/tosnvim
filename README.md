@@ -18,7 +18,7 @@
 | 语法解析 | nvim-treesitter `main` 分支 + Neovim 0.12 内建高亮/折叠，26 个 parser 自动补装 |
 | LSP | 原生 `vim.lsp.config/enable`（0.11+ 标准）；Mason 仅作安装器，**系统已装的自动跳过** |
 | 补全 | nvim-cmp + LuaSnip；源优先级 LSP > 片段 > 路径 > buffer；命令行补全齐备 |
-| 会话系统 | 多会话切换 / 智能cd 路由 / 删除审阅流 / LRU 上限驱逐 / 状态栏指示（见 [docs/session-system.md](docs/session-system.md)） |
+| 会话系统 | 多会话切换 / 目录会话发现 / 删除审阅流 / LRU 上限驱逐 / 状态栏指示（见 [docs/session-system.md](docs/session-system.md)） |
 | 调试 | GDB ≥14 原生 DAP，零额外安装；codelldb 可选自动启用（见 [docs/debugging.md](docs/debugging.md)） |
 | 界面 | tokyonight + bufferline/lualine/neo-tree/toggleterm/fidget/trouble/dashboard 欢迎页 |
 

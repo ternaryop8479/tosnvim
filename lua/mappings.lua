@@ -164,7 +164,9 @@ abbrev_exact("wq", "SmartWriteQuit")
 abbrev_exact("wq!", "SmartWriteQuit!")
 
 -- ===== 会话管理 =====
-map("n", "<leader>Ss", "<cmd>Sessions<cr>", { desc = "Switch session" })
+map("n", "<leader>Ss", "<cmd>SessionSwitch<cr>", { desc = "Switch session" })
+map("n", "<leader>Sg", "<cmd>SessionGoto<cr>", { desc = "Goto session of cwd" })
+map("n", "<leader>Sl", "<cmd>SessionList<cr>", { desc = "List sessions" })
 map("n", "<leader>Sn", "<cmd>SessionNew<cr>", { desc = "New session" })
 map("n", "<leader>Sd", "<cmd>SessionDelete<cr>", { desc = "Delete current session" })
 map("n", "<leader>SD", "<cmd>SessionDelete!<cr>", { desc = "Delete other session" })

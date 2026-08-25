@@ -37,31 +37,25 @@ mksession 文件的读写时机、多会话名册、cd 路由、删除审阅、L
 
 | 命令/键 | 作用 |
 |---|---|
-| `<leader>Ss` / `:Sessions` | 列出全部会话并切换 |
-| `<leader>Sn` / `:SessionNew [dir]` | 新建会话（同目录+分支已存在则**报错**，切换请走 :Sessions） |
+| `<leader>Ss` / `:SessionSwitch` | 选择器切换会话 |
+| `<leader>Sg` / `:SessionGoto [dir]` | 加载当前目录（或指定目录）的会话；无会话仅提示不新建 |
+| `<leader>Sl` / `:SessionList` | 非交互通知列出全部会话 |
+| `<leader>Sn` / `:SessionNew [dir]` | 新建会话（同目录+分支已存在则**报错**） |
 | `<leader>Sd` / `:SessionDelete` | 删除**当前**会话（含未保存审阅流，见下） |
 | `<leader>SD` / `:SessionDelete!` | 选择器删除其他会话 |
 | `:SessionDelete <dir>` | 按目录名删除指定会话 |
 | `:SessionMax [n]` | 查看/设置会话数量上限（持久化到 state/nvim-session.json；0=不限） |
 | 状态栏右侧 | `󰆏 S<序号>:<短名>`，序号按 mtime 升序稳定编号 |
 
-## cd 家族
+## 与 :cd 的关系（重要）
 
-| 输入 | 行为 |
-|---|---|
-| `:cd <dir>` | 智能路由（见下表） |
-| `:cd! <dir>` | 保持原生语义：仅换工作目录，会话不动；重启后仍回到会话根 |
-| `:cdw <dir>` | 会话搬家：名册中该会话的根目录字段更新为新目录（内容文件不变），
-已打开 buffer 原样保留 |
+`:cd` 是**纯切换工作目录**，与会话系统完全解耦：
 
-`:cd` 的智能路由决策顺序：
-
-1. 目标目录已有会话 → **切换过去**（同目录多份时取 mtime 最新）
-2. 目标是 git 仓库根（`rev-parse --show-toplevel` 等于目标）→ **新建会话并切入**
-3. 其余 → 等价 `:cd!`，仅临时换目录
-
-> 实现细节：落盘前会把 cwd 临时切回会话根再执行 mksession，
-> 因此 `:cd!` 的临时目录**永远不会**被写进会话文件。
+- 落在存在会话的目录时，仅弹 INFO 提示告知（如
+  `[session] found S1 /path here — :SessionGoto to load`），不会自动切换
+- 要加载该目录的会话：`:SessionGoto`（无参=当前目录）
+- `:cdw` / `:cd!` 特殊语义已废除；临时浏览后编辑的内容属于
+  "无主 buffer"，退出即失（审阅流只保护活动会话内的修改）
 
 ## 切换流程（open）
 
