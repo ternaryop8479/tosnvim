@@ -68,11 +68,14 @@ local layout = require("utils.layout")
 require("utils.session").setup() -- 会话管理器（命令/缩写/脏追踪/LRU）
 
 -- 会话保存门控：非脏不落盘；cd! 临时目录不会写进会话文件
+-- 会话保存前：收起全部登记组件（树/终端/dap-ui/trouble）+ 清理幻影 buffer。
+-- 组件不收起就会被 mksession 当作普通窗口写进会话
+-- （neo-tree E95 重名、"树变成标签页" 皆源于此）
 vim.api.nvim_create_autocmd("User", {
 	group = group,
 	pattern = "PersistenceSavePre",
 	callback = function()
-		pcall(vim.cmd.Neotree, "close")
+		layout.close_closables()
 		layout.wipe_phantom_buffers()
 		require("utils.session").on_save_pre()
 	end,

@@ -18,6 +18,58 @@ local M = {}
 -- 让 BufWinLeave 兜底补窗逻辑暂时闭嘴（否则会往正在清空的现场里塞窗口）
 M.suppress_fallback = false
 
+-- ===== 可收起组件登记 =====
+-- 会话保存 / 切换清场前需要统一收起的界面组件。
+-- 这些组件的窗口若留在现场，会被 mksession 当作普通窗口写进会话，
+-- 轻则恢复出空壳窗口，重则重名冲突（neo-tree E95 事件的根源）。
+--
+-- value 语义：
+--   nil      → 直接关闭该组件的可见窗口
+--   function → 调用自定义收起逻辑（组件有状态化 API 时使用）
+-- 新增浮窗类组件时在此登记即可，无需改动任何调用方。
+M.closable = {
+	["neo-tree"] = function()
+		pcall(vim.cmd.Neotree, "close")
+	end,
+	["dapui"] = function()
+		if package.loaded["dapui"] then -- 未加载时不强制拉起 DAP 栈
+			pcall(function()
+				require("dapui").close()
+			end)
+		end
+	end,
+	["trouble"] = function()
+		if package.loaded["trouble"] then
+			pcall(function()
+				require("trouble").close()
+			end)
+		end
+	end,
+	["toggleterm"] = nil, -- 直接关窗即可
+}
+
+--- 收起所有【已登记且当前可见】的组件窗口。
+--- 函数收起器执行后复查：若同名窗口仍在（组件未加载/收起失败），
+--- 回退为直接关闭窗口，保证现场干净。
+function M.close_closables()
+	local fts = vim.tbl_keys(M.closable)
+	table.sort(fts) -- 稳定顺序
+	for _, ft in ipairs(fts) do
+		local win = M.find_win_by_ft(ft)
+		if win then
+			local closer = M.closable[ft]
+			if type(closer) == "function" then
+				closer()
+			end
+			-- 复查：函数收起后窗口可能仍在（未加载/收起失败）
+			win = M.find_win_by_ft(ft)
+			if win then
+				pcall(vim.api.nvim_win_close, win, true)
+			end
+		end
+	end
+end
+
 --- 查找第一个具有指定 filetype 的窗口，返回 winid 或 nil
 function M.find_win_by_ft(ft)
 	for _, win in ipairs(vim.api.nvim_list_wins()) do

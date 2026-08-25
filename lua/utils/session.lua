@@ -227,18 +227,11 @@ end
 
 -- ===== 清场 =====
 
---- 关闭终端窗口并清空普通 buffer（前置：未保存修改已经过审阅处理）
+--- 清场：收起登记组件（终端/目录树/dap-ui/trouble）并清空普通 buffer。
+--- 前置：未保存修改已经过审阅处理。
 local function teardown()
 	layout.suppress_fallback = true
-	for _, ft in ipairs({ "toggleterm" }) do
-		local win
-		repeat
-			win = layout.find_win_by_ft(ft)
-			if win then
-				pcall(vim.api.nvim_win_close, win, true)
-			end
-		until not win
-	end
+	layout.close_closables()
 	for _, b in ipairs(vim.api.nvim_list_bufs()) do
 		if vim.api.nvim_buf_is_valid(b) and vim.bo[b].buflisted and vim.bo[b].buftype == "" then
 			pcall(vim.cmd, "bdelete! " .. b)
@@ -369,6 +362,7 @@ function M.delete_current()
 	-- 缓冲会话：同目录、从未保存 ⇒ 不产生任何文件
 	pcall(vim.cmd.cd, old_root)
 	layout.ensure_edit_window(specials)
+	pcall(vim.cmd.Neotree, "show") -- teardown 收起了树，落地后请回
 	M.state.active_root = old_root
 	M.state.dirty = false
 	vim.notify(("[session] deleted; fresh buffer session at %s"):format(old_root), vim.log.levels.INFO)
