@@ -37,7 +37,7 @@ Leader = `空格`，LocalLeader = `\`。
 | `F2` | normal(neo-tree聚焦) | 重命名 |
 | `<C-f>` | n/i/v | 当前 buffer 模糊搜索 |
 | `<A-f>` | n/i/v | 项目全局 grep |
-| `<leader>ff` / `fg` / `fb` / `fh` / `fr` | normal | find_files / live_grep / buffers / help_tags / resume |
+| `<leader>fF` / `fg` / `fb` / `fh` / `fr` | normal | 找文件 / live_grep / buffers / help_tags / resume |
 
 ## Git（浮窗）
 
@@ -58,7 +58,7 @@ Leader = `空格`，LocalLeader = `\`。
 | `[d` / `]d` | normal | 上/下一个诊断 |
 | `<A-.>` | n/i/v | code action |
 | `F12` | n/i/v | 跳转定义（等同 gd） |
-| `<leader>f` ⚠️ / `<leader>lf` | n/v | 格式化（LSP）。⚠️ 与 find 组共存：停顿=格式化，快速连打 `ff` =找文件 |
+| `<leader>ff` | n/v | 格式化（LSP） |
 | `<leader>rn` / `<leader>lr` | normal | 重命名符号 / 引用列表 |
 | `<leader>xX` / `xx` / `xl` / `xq` | normal | trouble：工作区诊断 / buffer诊断 / loclist / quickfix |
 

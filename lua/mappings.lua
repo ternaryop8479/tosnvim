@@ -218,7 +218,7 @@ map({ "n", "i", "v" }, "<A-f>", function()
 		vim.cmd("Telescope live_grep")
 	end
 end, { desc = "Search across project" })
-map("n", "<leader>ff", "<cmd>Telescope find_files<cr>", { desc = "Find files" })
+map("n", "<leader>fF", "<cmd>Telescope find_files<cr>", { desc = "Find files" })
 map("n", "<leader>fg", "<cmd>Telescope live_grep<cr>", { desc = "Grep project" })
 map("n", "<leader>fb", "<cmd>Telescope buffers<cr>", { desc = "Find buffers" })
 map("n", "<leader>fh", "<cmd>Telescope help_tags<cr>", { desc = "Help tags" })
@@ -230,10 +230,8 @@ map("n", "<leader>gl", "<cmd>Telescope git_commits<cr>", { desc = "Git log (floa
 map("n", "<leader>gb", "<cmd>Telescope git_branches<cr>", { desc = "Git branches (float)" })
 
 -- ===== LSP =====
--- 格式化：恢复 <leader>f 习惯键位（与 <leader>ff 等查找键共存——
--- 停顿 timeoutlen 即格式化，快速连打 ff 则是 find_files）；<leader>lf 保留为别名
-map({ "n", "v" }, "<leader>f", vim.lsp.buf.format, { desc = "Format buffer" })
-map({ "n", "v" }, "<leader>lf", vim.lsp.buf.format, { desc = "LSP format buffer" })
+-- 格式化：<leader>ff（找文件让位到 fF）
+map({ "n", "v" }, "<leader>ff", vim.lsp.buf.format, { desc = "Format buffer" })
 map("n", "<leader>lr", vim.lsp.buf.references, { desc = "LSP references" })
 map("n", "<leader>rn", vim.lsp.buf.rename, { desc = "LSP rename symbol" })
 map("n", "gh", vim.lsp.buf.hover, { desc = "LSP hover" })                    -- 等同于 K
