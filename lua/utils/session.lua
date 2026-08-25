@@ -295,8 +295,9 @@ function M.open(dir, opts)
 
 	M._quiet = true -- 切换引发的 chdir 不触发 DirChanged 提示
 	persist_active_if_dirty()
-	teardown()
 
+	M._loading = true -- source 会话的批量增删不触发脏追踪
+	teardown()
 	local candidates = entries_for_dir(dir)
 	local target = candidates[1]
 	M.fire_load_pre()
@@ -310,8 +311,9 @@ function M.open(dir, opts)
 	M.state.active_root = dir
 	M.state.dirty = false
 	vim.defer_fn(function()
-		M._quiet = false
-	end, 200)
+		layout.suppress_fallback = false
+		M._loading = false
+	end, 250)
 	M.evict()
 
 	if not opts.silent then
@@ -639,11 +641,19 @@ function M.setup()
 
 	local grp = vim.api.nvim_create_augroup("session-manager", { clear = true })
 
-	-- 脏追踪（BufWritePost=写盘；TextChanged(I)=任何文本修改，含后续 undo 的）
-	vim.api.nvim_create_autocmd({ "BufWritePost", "TextChanged", "TextChangedI" }, {
+	-- 脏追踪（语义：会话的「内容」或「结构」发生变化即算被使用过）
+	-- - BufWritePost：写盘
+	-- - TextChanged(I)：任何文本修改（含后续 undo 的——修改过就是修改过）
+	-- - BufDelete：从会话名单中移除 buffer（如 <leader>bq 关闭）。
+	--   若不追踪，退出时跳过落盘会把磁盘上的旧名单原样留下，
+	--   已关闭的文件下次恢复时"复活"
+	vim.api.nvim_create_autocmd({ "BufWritePost", "TextChanged", "TextChangedI", "BufDelete" }, {
 		group = grp,
 		pattern = "*",
 		callback = function()
+			if M._loading then
+				return -- 会话恢复引发的批量增删不是用户操作
+			end
 			M.state.dirty = true
 		end,
 	})

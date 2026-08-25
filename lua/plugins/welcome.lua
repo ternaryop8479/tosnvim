@@ -38,13 +38,13 @@ return {
 			{
 				icon = " ",
 				desc = "Restore Session    ",
-				key = "S",
+				key = "s",
 				action = "lua require('utils.session').switch_last()",
 			},
 			{
 				icon = " ",
 				desc = "Select Session     ",
-				key = "s",
+				key = "S",
 				action = "lua require('utils.session').pick()",
 			},
 			{
