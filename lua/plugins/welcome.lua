@@ -18,54 +18,54 @@ return {
 		-- ★ 自定义区 1：ASCII 头图
 		local header_art = {
 			"",
-			" ████████╗ ██████╗  ███████╗██╗   ██╗██╗   ██╗██╗█████╗   ███╗",
-			" ╚══██╔══╝██╔═══██╗██╔════╝██║   ██║██║   ██║██║████╗ ████║",
-			"    ██║   ██║   ██║███████╗██║   ██║██║   ██║██║██╔████╔██║",
-			"    ██║   ██║   ██║╚════██║╚██╗ ██╔╝██║   ██║██║██║╚██╔╝██║",
-			"    ██║   ╚██████╔╝███████║ ╚████╔╝ ██║   ██║██║██║ ╚═╝ ██║",
-			"    ╚═╝    ╚═════╝ ╚══════╝  ╚═══╝  ╚═════╝ ╚═╝╚═╝     ╚═╝",
+			" ████████╗ ██████╗  ██████╗███╗   ██╗██╗   ██╗██╗███╗   ███╗",
+			" ╚══██╔══╝██╔═══██╗██╔════╝████╗  ██║██║   ██║██║████╗ ████║",
+			"    ██║   ██║   ██║███████╗██╔██╗ ██║██║   ██║██║██╔████╔██║",
+			"    ██║   ██║   ██║╚════██║██║╚██╗██║╚██╗ ██╔╝██║██║╚██╔╝██║",
+			"    ██║   ╚██████╔╝███████║██║ ╚████║ ╚████╔╝ ██║██║ ╚═╝ ██║",
+			"    ╚═╝    ╚═════╝ ╚══════╝╚═╝  ╚═══╝  ╚═══╝  ╚═╝╚═╝     ╚═╝",
 			"",
 		}
 
 		-- ★ 自定义区 2：动作按钮
 		local center_items = {
-		{
+			{
+				icon = " ",
+				desc = "New Session        ",
+				key = "e",
+				action = "lua require('utils.welcome').enter_edit()",
+			},
+			{
+				icon = " ",
+				desc = "Restore Session    ",
+				key = "S",
+				action = "lua require('utils.session').switch_last()",
+			},
+			{
+				icon = " ",
+				desc = "Select Session     ",
+				key = "s",
+				action = "lua require('utils.session').pick()",
+			},
+			{
 				icon = " ",
 				desc = "Find File          ",
 				key = "f",
 				action = "Telescope find_files",
 			},
-		{
-				icon = " ",
-				desc = "Grep Project       ",
-				key = "g",
-				action = "Telescope live_grep",
-			},
-		{
-				icon = " ",
-				desc = "New Buffer         ",
-				key = "e",
-				action = "lua require('utils.welcome').enter_edit()",
-			},
-		{
+			{
 				icon = " ",
 				desc = "Recent Files       ",
 				key = "r",
 				action = "Telescope oldfiles",
 			},
-				{
-						icon = " ",
-						desc = "Restore Session    ",
-						key = "s",
-						action = "lua require('utils.session').switch_last()",
-					},
-				{
-						icon = " ",
-						desc = "Select Session     ",
-						key = "S",
-						action = "lua require('utils.session').pick()",
-					},
-		{
+			{
+				icon = " ",
+				desc = "Grep Project       ",
+				key = "g",
+				action = "Telescope live_grep",
+			},
+			{
 				icon = " ",
 				desc = "Quit               ",
 				key = "q",
