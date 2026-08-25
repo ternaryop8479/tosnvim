@@ -8,8 +8,11 @@ opt.cursorline = true
 opt.termguicolors = true
 opt.winborder = "rounded" -- 全局浮窗圆角（LSP hover、诊断浮窗等）
 
--- 剪贴板
-opt.clipboard = "unnamedplus"
+-- 剪贴板：Linux 需要剪贴板工具（xclip/wl-copy）才启用系统剪贴板集成，
+-- 否则 yank/paste 会报错；Windows/macOS 原生支持直接启用
+if jit.os ~= "Linux" or vim.fn.executable("xclip") == 1 or vim.fn.executable("wl-copy") == 1 then
+	opt.clipboard = "unnamedplus"
+end
 
 -- 滚动、换行与分屏方向
 opt.scrolloff = 4

@@ -60,6 +60,16 @@ git clone git@github.com:ternaryop8479/tosnvim.git ~/.config/nvim
 - 外部依赖：`git`、`gcc`（parser 编译）、`tree-sitter-cli >= 0.26`、`curl`、`tar`；
   调试需 `gdb >= 14`
 
+### 平台支持矩阵
+
+| 平台 | 状态 | 说明 |
+|---|---|---|
+| Linux (X11/Wayland) | ✅ 完全支持 | 开发与测试环境；剪贴板需 xclip 或 wl-copy |
+| macOS | ✅ 理论可用 | 剪贴板原生；部分 `<A-*>` 键位可能被 Option 键输入法干扰，按需调整 mappings.lua |
+| Windows 原生 | ⚠️ 实验性 | 会话/LSP/补全已做路径兼容；调试建议装 codelldb（GDB DAP 在 Windows 不可用）；Mason 部分包无 Windows 构建 |
+| WSL | 未验证 | 理论等同 Linux，图形侧依赖 Neovide 的 WSL 支持 |
+
+
 ## License
 
 暂未附带开源协议（待定）。在协议明确前，仓库内容仅供个人参考使用。

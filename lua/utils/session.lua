@@ -1,29 +1,27 @@
--- 会话管理器：在 persistence.nvim（存储层）之上提供
--- 「多会话切换 / 智能cd / 删除流程 / LRU 驱逐」的编排层。
+-- 会话管理器
 --
--- 设计约定：
--- - persistence 只当存储层用（current/list/save/fire），本模块是唯一编排者
--- - 脏判定（决定会话是否落盘）：本生命周期内发生过 BufWritePost /
---   TextChanged(I) 任一事件，或当前存在 modified 的普通 buffer。
---   语义：「从未修改过」的纯浏览/空会话不落盘；「曾经修改过」的会话
---   无论之后状态如何一律保留（配合 SavePost 的 pre_exists 保护，
---   恢复来的旧会话即使本次未编辑也不会丢）
--- - 所有加载路径必须经过本模块（维护 active_root），否则退出保存的门控会失效
+-- 存储格式（跨平台，无路径字符串解析）：
+--   state/sessions/index.json   名册：{ sessions = [ {id, dir, branch, file} ] }
+--   state/sessions/<id>.vim     mksession 内容文件（新会话用随机 id 命名）
+-- 旧版（%编码文件名）会话在 setup 时自动迁移进名册，原文件名保留。
+--
+-- 职责边界：
+-- - 本模块全权负责 mksession 的写盘时机与目标（脏门控 + 退出落盘）
+-- - 目录关系是索引里的数据，不是文件名 —— 任意 OS 怪路径都安全
+-- - 窗口几何相关一律调用 utils/layout 的接口
 
 local uv = vim.uv or vim.loop
 
-local P = require("persistence")
 local layout = require("utils.layout")
 
 local M = {}
 
 M.state = {
 	active_root = nil, -- 当前会话的根目录（nil = 尚未处于任何会话）
-	dirty = false, -- 本会话内是否发生过写盘
+	dirty = false, -- 本生命周期内是否发生过文本修改/写盘
 }
 
--- 测试钩子：注入后替代 vim.fn.confirm，使交互决策可确定性验证。
--- 签名与 confirm 一致；生产环境保持 nil 即可。
+-- 测试钩子：注入后替代 confirm，使交互决策可确定性验证
 M._confirm_stub = nil
 
 --- 统一的确认入口
@@ -34,9 +32,429 @@ local function ask(prompt, choices, default)
 	return vim.fn.confirm(prompt, choices, default)
 end
 
-local settings_path = vim.fn.stdpath("state") .. "/nvim-session.json"
+-- ===== 平台无关的路径比较 =====
 
--- ===== 设置持久化（目前仅 max_sessions）=====
+---@return boolean 两目录指向同一位置（Windows 下忽略大小写）
+function M.same_path(a, b)
+	a, b = vim.fs.normalize(a), vim.fs.normalize(b)
+	if jit.os == "Windows" then
+		a, b = a:lower(), b:lower()
+	end
+	return a == b
+end
+
+--- 规范化目录：展开为绝对路径（含 ~）并去掉尾部分隔符
+function M.normalize(dir)
+	dir = vim.fn.fnamemodify(dir, ":p")
+	return (vim.fs.normalize(dir):gsub("/+$", ""))
+end
+
+-- ===== 索引（名册）=====
+
+local sessions_dir = vim.fn.stdpath("state") .. "/sessions/"
+local index_path = sessions_dir .. "index.json"
+local _index = nil
+
+local function load_index()
+	if _index then
+		return _index
+	end
+	vim.fn.mkdir(sessions_dir, "p")
+	local f = io.open(index_path, "r")
+	if f then
+		local ok, data = pcall(vim.json.decode, f:read("*a"))
+		f:close()
+		_index = (ok and type(data) == "table" and type(data.sessions) == "table") and data or { sessions = {} }
+	else
+		_index = { sessions = {} }
+	end
+	return _index
+end
+
+local function save_index()
+	local f = io.open(index_path, "w")
+	if f then
+		f:write(vim.json.encode(_index))
+		f:close()
+	end
+end
+
+local function new_id()
+	local id
+	repeat
+		id = string.format("%08x", math.random(0, 0x7fffffff))
+	until not vim.uv.fs_stat(sessions_dir .. id .. ".vim")
+	return id
+end
+
+--- 为根目录创建名册条目（记录当时分支标签，仅供展示）
+local function create_entry(dir)
+	local e = {
+		id = new_id(),
+		dir = dir,
+		branch = nil,
+		file = sessions_dir .. new_id() .. ".vim",
+	}
+	if uv.fs_stat(dir .. "/.git") then
+		local out = vim.fn.systemlist({ "git", "-C", dir, "branch", "--show-current" })
+		if vim.v.shell_error == 0 and out[1] and out[1] ~= "" and out[1] ~= "main" and out[1] ~= "master" then
+			e.branch = out[1]
+		end
+	end
+	table.insert(load_index().sessions, e)
+	save_index()
+	return e
+end
+
+--- 某目录下的全部条目（按内容文件 mtime 降序，最新在前）
+local function entries_for_dir(dir)
+	local out = {}
+	for _, e in ipairs(load_index().sessions) do
+		if M.same_path(e.dir, dir) and uv.fs_stat(e.file) then
+			out[#out + 1] = e
+		end
+	end
+	table.sort(out, function(a, b)
+		local ma = (uv.fs_stat(a.file) or {}).mtime or { sec = 0 }
+		local mb = (uv.fs_stat(b.file) or {}).mtime or { sec = 0 }
+		return ma.sec > mb.sec
+	end)
+	return out
+end
+
+local function entry_for_active()
+	local root = M.state.active_root
+	if not root then
+		return nil
+	end
+	local list = entries_for_dir(root) -- 最新优先
+	return list[1]
+end
+
+--- 公开：目录 → 最新条目（供命令补全等复用）
+function M.newest_entry_for_dir(dir)
+	local list = entries_for_dir(M.normalize(dir))
+	return list[1]
+end
+
+-- ===== 脏判定 =====
+
+---@return boolean 是否有未落盘的实质内容
+function M.is_dirty()
+	if M.state.dirty then
+		return true
+	end
+	for _, b in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_is_valid(b) and vim.bo[b].buflisted and vim.bo[b].buftype == "" and vim.bo[b].modified then
+			return true
+		end
+	end
+	return false
+end
+
+-- ===== 列表 / 展示 =====
+
+---@return {index, dir, branch, file, mtime}[] 按 mtime 升序（老→新），index 稳定
+function M.list()
+	local out = {}
+	for _, e in ipairs(load_index().sessions) do
+		local st = uv.fs_stat(e.file)
+		if st then
+			out[#out + 1] = { dir = e.dir, branch = e.branch, file = e.file, mtime = st.mtime }
+		end
+	end
+	table.sort(out, function(a, b)
+		return a.mtime.sec < b.mtime.sec
+	end)
+	for i, item in ipairs(out) do
+		item.index = i
+	end
+	return out
+end
+
+--- 选择器条目格式：S<序号> <目录>[ ⟨分支⟩]
+local function format_item(it)
+	return ("S%d %s%s"):format(it.index, it.dir, it.branch and ("  ⟨" .. it.branch .. "⟩") or "")
+end
+
+-- ===== 写盘 =====
+
+local function write_session(entry)
+	vim.cmd("mks! " .. vim.fn.fnameescape(entry.file))
+end
+
+--- 把当前活动会话按需落盘（非脏直接跳过；缓冲会话首次落盘时创建条目）
+local function persist_active_if_dirty()
+	local root = M.state.active_root
+	if not (root and M.is_dirty()) then
+		return
+	end
+	M.fire_save_pre()
+	local entry = entry_for_active() or create_entry(root)
+	entry.dir = M.normalize(root) -- cdw/缓冲期可能已变更
+	write_session(entry)
+	M.state.dirty = false
+	M.fire_save_post()
+end
+
+-- 兼容钩子（autocmd.lua 通过 User PersistenceSavePre/Post 触发）：
+-- chdir 回会话根（mksession 记录的是 cwd）+ 记录文件存在性
+function M.on_save_pre()
+	local e = entry_for_active()
+	if e then
+		pcall(vim.cmd.cd, e.dir)
+	end
+end
+
+function M.on_save_post() end -- 写盘完全被脏门控把守，无残留需清理
+
+--- 包装 User 事件，保持既有钩子链兼容
+function M.fire_save_pre()
+	vim.api.nvim_exec_autocmds("User", { pattern = "PersistenceSavePre" })
+end
+function M.fire_save_post()
+	vim.api.nvim_exec_autocmds("User", { pattern = "PersistenceSavePost" })
+end
+function M.fire_load_pre()
+	vim.api.nvim_exec_autocmds("User", { pattern = "PersistenceLoadPre" })
+end
+function M.fire_load_post()
+	vim.api.nvim_exec_autocmds("User", { pattern = "PersistenceLoadPost" })
+end
+
+-- ===== 清场 =====
+
+--- 关闭终端窗口并清空普通 buffer（前置：未保存修改已经过审阅处理）
+local function teardown()
+	layout.suppress_fallback = true
+	for _, ft in ipairs({ "toggleterm" }) do
+		local win
+		repeat
+			win = layout.find_win_by_ft(ft)
+			if win then
+				pcall(vim.api.nvim_win_close, win, true)
+			end
+		until not win
+	end
+	for _, b in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_is_valid(b) and vim.bo[b].buflisted and vim.bo[b].buftype == "" then
+			pcall(vim.cmd, "bdelete! " .. b)
+		end
+	end
+	vim.defer_fn(function()
+		layout.suppress_fallback = false
+	end, 200)
+end
+
+--- 逐个审阅未保存 buffer：打开展示 → Save / Discard / Cancel
+---@param verb string 操作描述
+---@return boolean false=用户取消
+local function review_unsaved_buffers(verb)
+	local infos = vim.fn.getbufinfo({ bufmodified = 1 })
+	table.sort(infos, function(a, b)
+		return (a.lastused or 0) > (b.lastused or 0)
+	end)
+	for _, info in ipairs(infos) do
+		local b = info.bufnr
+		if vim.api.nvim_buf_is_valid(b) and info.listed == 1 and vim.bo[b].buftype == "" and vim.bo[b].modified then
+			vim.api.nvim_set_current_buf(b)
+			vim.cmd("redraw")
+			local c = ask(("Save %q before %s?"):format(vim.fn.bufname(b), verb), "&Save\n&Discard\n&Cancel", 1)
+			if c == 3 then
+				vim.notify("[session] cancelled", vim.log.levels.INFO)
+				return false
+			elseif c == 1 then
+				vim.cmd("write")
+				if vim.bo[b].modified then
+					vim.notify(
+						("[session] failed to save %q — operation aborted to protect your changes"):format(vim.fn.bufname(b)),
+						vim.log.levels.ERROR
+					)
+					return false
+				end
+			end
+		end
+	end
+	return true
+end
+
+-- ===== 打开 / 切换 =====
+
+--- 打开/切换到目录对应的会话（同目录多份取最新；不存在则为全新工作区）。
+--- 未落盘修改逐文件审阅，可随时取消。
+function M.open(dir, opts)
+	dir = M.normalize(dir)
+	opts = opts or {}
+
+	if M.state.active_root and M.same_path(M.state.active_root, dir) then
+		if not opts.silent then
+			vim.notify(("[session] already in %s"):format(dir), vim.log.levels.INFO)
+		end
+		return
+	end
+
+	if not review_unsaved_buffers("switching sessions") then
+		return
+	end
+
+	persist_active_if_dirty()
+	teardown()
+
+	local candidates = entries_for_dir(dir)
+	local target = candidates[1]
+	M.fire_load_pre()
+	if target then
+		vim.cmd("silent! source " .. vim.fn.fnameescape(target.file))
+	else
+		pcall(vim.cmd.cd, dir)
+	end
+	M.fire_load_post()
+
+	M.state.active_root = dir
+	M.state.dirty = false
+	M.evict()
+
+	if not opts.silent then
+		vim.notify(("[session] %s %s"):format(target and "switched to" or "new session at", dir), vim.log.levels.INFO)
+	end
+end
+
+--- 恢复最近一次使用的会话（欢迎页按钮入口）
+function M.switch_last()
+	local list = M.list()
+	if #list == 0 then
+		vim.notify("[session] no sessions yet", vim.log.levels.WARN)
+		return
+	end
+	M.open(list[#list].dir)
+end
+
+-- ===== 删除 =====
+
+--- 删除当前会话：审阅流 → 移除条目与文件 → 同目录落地缓冲会话
+function M.delete_current()
+	if not M.state.active_root then
+		vim.notify("[session] no active session", vim.log.levels.WARN)
+		return
+	end
+
+	local old_root = M.state.active_root
+	local specials = layout.capture_specials()
+
+	if not review_unsaved_buffers("deleting this session") then
+		return
+	end
+
+	local entry = M.newest_entry_for_dir(old_root)
+	if entry then
+		os.remove(entry.file)
+		local idx = load_index().sessions
+		for i = #idx, 1, -1 do
+			if idx[i].file == entry.file then
+				table.remove(idx, i)
+			end
+		end
+		save_index()
+	end
+
+	teardown()
+
+	-- 缓冲会话：同目录、从未保存 ⇒ 不产生任何文件
+	pcall(vim.cmd.cd, old_root)
+	layout.ensure_edit_window(specials)
+	M.state.active_root = old_root
+	M.state.dirty = false
+	vim.notify(("[session] deleted; fresh buffer session at %s"):format(old_root), vim.log.levels.INFO)
+end
+
+--- 选择器删除其他会话
+function M.delete_by_picker()
+	local items = vim.tbl_filter(function(s)
+		return not (M.state.active_root and M.same_path(s.dir, M.state.active_root))
+	end, M.list())
+	if #items == 0 then
+		vim.notify("[session] no other sessions", vim.log.levels.WARN)
+		return
+	end
+	vim.ui.select(items, {
+		prompt = "Delete session: ",
+		format_item = format_item,
+	}, function(item)
+		if item then
+			local c = ask(("Delete session S%d (%s)?"):format(item.index, item.dir), "&Yes\n&No", 2)
+			if c == 1 then
+				os.remove(item.file)
+				local idx = load_index().sessions
+				for i = #idx, 1, -1 do
+					if idx[i].file == item.file then
+						table.remove(idx, i)
+					end
+				end
+				save_index()
+				vim.notify(("[session] deleted S%d (%s)"):format(item.index, item.dir), vim.log.levels.INFO)
+			end
+		end
+	end)
+end
+
+-- ===== cd 家族 =====
+
+--- :cd 智能路由：有会话→切换；git 根→新建；否则临时换目录
+function M.smart_cd(dir)
+	dir = M.normalize(dir)
+	if vim.fn.isdirectory(dir) == 0 then
+		vim.notify(("[session] not a directory: %s"):format(dir), vim.log.levels.ERROR)
+		return
+	end
+	if #entries_for_dir(dir) > 0 then
+		M.open(dir)
+		return
+	end
+	local top = vim.fn.systemlist({ "git", "-C", dir, "rev-parse", "--show-toplevel" })
+	if vim.v.shell_error == 0 and top[1] and M.same_path(top[1], dir) then
+		M.open(dir)
+		return
+	end
+	M.cd_keep(dir)
+end
+
+--- 仅临时换目录：会话保持原根，重启后仍回到会话根
+function M.cd_keep(dir)
+	vim.cmd.cd(dir)
+	vim.notify(("[session] temp cwd -> %s (session root unchanged)"):format(M.normalize(dir)), vim.log.levels.INFO)
+end
+
+--- :cdw 会话搬家：仅更新名册中的根目录字段，buffer 与内容文件原样保留
+function M.cd_move(dir)
+	dir = M.normalize(dir)
+	if vim.fn.isdirectory(dir) == 0 then
+		vim.notify(("[session] not a directory: %s"):format(dir), vim.log.levels.ERROR)
+		return
+	end
+	local old_root = M.state.active_root
+	local adopted = old_root == nil
+	local entry = adopted and create_entry(dir) or entry_for_active()
+
+	if old_root and not M.same_path(old_root, dir) then
+		if entry then
+			entry.dir = dir
+			save_index()
+		end
+	elseif adopted then
+		save_index()
+	end
+
+	vim.cmd.cd(dir)
+	M.state.active_root = dir
+	vim.notify(
+		adopted and ("[session] adopted new root: %s"):format(dir) or ("[session] moved to %s (buffers kept)"):format(dir),
+		vim.log.levels.INFO
+	)
+end
+
+-- ===== 上限与 LRU 驱逐 =====
+
+local settings_path = vim.fn.stdpath("state") .. "/nvim-session.json"
 
 local function load_settings()
 	local f = io.open(settings_path, "r")
@@ -56,385 +474,10 @@ local function save_settings(tbl)
 	end
 end
 
--- ===== 基础工具 =====
-
---- 编码目录为 persistence 会话文件名主体（与 persistence.current 的规则一致）
-local function encode_dir(dir)
-	return dir:gsub("[\\/:]+", "%%")
-end
-
---- 解码会话文件路径 -> {dir=..., branch=..., file=...}；非会话命名返回 nil
-local function decode_session(file)
-	local dir_root = require("persistence.config").options.dir
-	local name = file:sub(#dir_root + 1, -5)
-	local parts = vim.split(name, "%%", { plain = true })
-	if not parts[1] then
-		return nil
-	end
-	return {
-		dir = parts[1]:gsub("%%", "/"),
-		branch = parts[2], -- 分支后缀可能不存在（main/master 不入名）
-		file = file,
-	}
-end
-
---- 某目录下的全部会话（含同目录多会话/多分支变体），按 mtime 降序（最新在前）
-local function sessions_for_dir(dir)
-	local out = {}
-	for _, s in ipairs(M.list()) do
-		if s.dir == dir then
-			out[#out + 1] = s
-		end
-	end
-	table.sort(out, function(a, b)
-		return (a.mtime and a.mtime.sec or 0) > (b.mtime and b.mtime.sec or 0)
-	end)
-	return out
-end
-
---- 直接由目录计算会话文件路径（不经 chdir；含分支后缀逻辑）
-local function session_path_for(dir)
-	local enc = encode_dir(dir)
-	local branch = nil
-	if vim.fn.isdirectory(dir .. "/.git") == 1 or uv.fs_stat(dir .. "/.git") then
-		local out = vim.fn.systemlist({ "git", "-C", dir, "branch", "--show-current" })
-		if vim.v.shell_error == 0 and out[1] and out[1] ~= "" and out[1] ~= "main" and out[1] ~= "master" then
-			branch = out[1]:gsub("[\\/:]+", "%%")
-		end
-	end
-	local P_cfg = require("persistence.config").options
-	local name = enc .. (branch and ("%%" .. branch) or "")
-	return P_cfg.dir .. name .. ".vim"
-end
-
---- 规范化目录（展开 ~、解析相对路径）
-function M.normalize(dir)
-	dir = vim.fn.fnamemodify(dir, ":p")
-	return vim.fs.normalize(dir):gsub("/+$", "")
-end
-
---- 当前是否有未落盘的实质内容
-function M.is_dirty()
-	if M.state.dirty then
-		return true
-	end
-	for _, b in ipairs(vim.api.nvim_list_bufs()) do
-		if vim.api.nvim_buf_is_valid(b) and vim.bo[b].buflisted and vim.bo[b].buftype == "" and vim.bo[b].modified then
-			return true
-		end
-	end
-	return false
-end
-
---- 全部会话列表（按 mtime 升序 => index 即稳定序号）
----@return {index, dir, file, mtime}[]
-function M.list()
-	local files = P.list() -- mtime 降序
-	local out = {}
-	for i, file in ipairs(files) do
-		local dec = decode_session(file)
-		if dec then
-			out[#out + 1] = {
-				index = #files - i + 1, -- 反转 => 升序编号
-				dir = dec.dir,
-				branch = dec.branch,
-				file = file,
-				mtime = (uv.fs_stat(file) or {}).mtime,
-			}
-		end
-	end
-	-- 升序排列（老会话在前）
-	table.sort(out, function(a, b)
-		return (a.mtime and a.mtime.sec or 0) < (b.mtime and b.mtime.sec or 0)
-	end)
-	-- 重排序号保证连续
-	for i, item in ipairs(out) do
-		item.index = i
-	end
-	return out
-end
-
--- ===== 脏门控的保存（供 SavePre/SavePost 与切换流程共用）=====
--- SavePre: 若有活动会话则 chdir 回根目录（保证 cd! 临时目录不会写进会话），
---          并记录目标文件此前是否存在
--- SavePost: 若本次保存不该发生（非脏），删除刚生成的文件；
---          文件原本就存在时保留旧内容不动
-M._save_skip = false
-M._save_path = nil
-M._save_pre_exists = false
-
-function M.on_save_pre()
-	local active = M.state.active_root
-	if active then
-		pcall(vim.cmd.cd, active) -- mksession 记录的是当前 cwd，必须回到根再写
-	end
-	M._save_skip = not (active and M.is_dirty())
-	M._save_path = P.current() -- 无论是否跳过，都记录本次将要写出的路径
-	M._save_pre_exists = vim.fn.filereadable(M._save_path) == 1
-end
-
-function M.on_save_post()
-	-- 跳过保存时，若本次写出的文件是新建的（此前不存在），删掉以杜绝幻影；
-	-- 文件原本就存在则保留旧内容不动
-	if M._save_skip and not M._save_pre_exists and M._save_path then
-		pcall(os.remove, M._save_path)
-	end
-	M._save_skip = false
-	M._save_path = nil
-end
-
---- 显式保存当前会话（仅在脏时真正写盘）
-local function save_current_if_dirty()
-	if not (M.state.active_root and M.is_dirty()) then
-		return
-	end
-	pcall(vim.cmd.cd, M.state.active_root)
-	P.save()
-	P.fire("SavePost")
-	M.state.dirty = false
-end
-
--- ===== 清场与恢复 =====
-
---- 逐个审阅未保存 buffer：依次打开展示内容，询问 Save / Discard / Cancel。
----@param verb string 操作描述，如 "switching sessions" / "deleting this session"
----@return boolean true=继续执行操作；false=用户取消
-local function review_unsaved_buffers(verb)
-	local infos = vim.fn.getbufinfo({ bufmodified = 1 })
-	table.sort(infos, function(a, b)
-		return (a.lastused or 0) > (b.lastused or 0)
-	end)
-	for _, info in ipairs(infos) do
-		local b = info.bufnr
-		if vim.api.nvim_buf_is_valid(b) and info.listed == 1 and vim.bo[b].buftype == "" and vim.bo[b].modified then
-			vim.api.nvim_set_current_buf(b) -- 打开展示内容再决定
-			vim.cmd("redraw")
-			local c = ask(
-				("Save %q before %s?"):format(vim.fn.bufname(b), verb),
-				"&Save\n&Discard\n&Cancel",
-				1
-			)
-			if c == 3 then
-				vim.notify("[session] cancelled", vim.log.levels.INFO)
-				return false
-			elseif c == 1 then
-				vim.cmd("write")
-				-- 写失败（无名/只读路径）时绝不能继续：后续 teardown 会强制删除 buffer
-				if vim.bo[b].modified then
-					vim.notify(
-						("[session] failed to save %q — operation aborted to protect your changes"):format(vim.fn.bufname(b)),
-						vim.log.levels.ERROR
-					)
-					return false
-				end
-			end
-			-- Discard：不写盘，稍后统一强制清除
-		end
-	end
-	return true
-end
-
---- 关闭普通 buffer 与终端窗口（切换/删除前的现场清理）。
---- 前置条件：未保存修改已经过 review_unsaved_buffers() 处理完毕。
-local function teardown()
-	layout.suppress_fallback = true
-	-- 终端窗口先关（其 buffer 为特殊类型，随窗关闭）
-	for _, ft in ipairs({ "toggleterm" }) do
-		local win
-		repeat
-			win = layout.find_win_by_ft(ft)
-			if win then
-				pcall(vim.api.nvim_win_close, win, true)
-			end
-		until not win
-	end
-	-- 清空全部普通 buffer（Discard 的在此强制清除）
-	for _, b in ipairs(vim.api.nvim_list_bufs()) do
-		if vim.api.nvim_buf_is_valid(b) and vim.bo[b].buflisted and vim.bo[b].buftype == "" then
-			pcall(vim.cmd, "bdelete! " .. b)
-		end
-	end
-	vim.defer_fn(function()
-		layout.suppress_fallback = false
-	end, 200)
-end
-
---- 打开/切换到目录对应的会话。
---- 同目录存在多个会话（如 git 分支变体）时，总是取 mtime 最新的一份；
---- 文件不存在则为全新工作区。
---- 存在未落盘修改时逐文件审阅（Save/Discard/Cancel），取消则中止切换。
----@param dir string 目标根目录
----@param opts? {silent?: boolean}
-function M.open(dir, opts)
-	dir = M.normalize(dir)
-	opts = opts or {}
-
-	-- 已在该会话中：无事可做
-	if M.state.active_root == dir then
-		if not opts.silent then
-			vim.notify(("[session] already in %s"):format(dir), vim.log.levels.INFO)
-		end
-		return
-	end
-
-	if not review_unsaved_buffers("switching sessions") then
-		return
-	end
-
-	save_current_if_dirty()
-	teardown()
-
-	local candidates = sessions_for_dir(dir)
-	local target = candidates[1] and candidates[1].file or nil
-	P.fire("LoadPre")
-	if target then
-		vim.cmd("silent! source " .. vim.fn.fnameescape(target))
-	else
-		pcall(vim.cmd.cd, dir)
-	end
-	P.fire("LoadPost")
-
-	M.state.active_root = dir
-	M.state.dirty = false
-	M.evict()
-
-	if not opts.silent then
-		vim.notify(("[session] %s %s"):format(target and "switched to" or "new session at", dir), vim.log.levels.INFO)
-	end
-end
-
---- 恢复最近一次使用的会话（欢迎页按钮入口）
-function M.switch_last()
-	local list = M.list()
-	if #list == 0 then
-		vim.notify("[session] no sessions yet", vim.log.levels.WARN)
-		return
-	end
-	local newest = list[#list]
-	M.open(newest.dir)
-end
-
--- ===== 删除 =====
-
---- 删除当前会话。
---- 有未保存修改时进入审阅流程（逐个打开展示，Save/Discard，可随时取消）。
---- 删除后在【同一目录】落一个缓冲会话：目录树保持侧栏、右侧是全新编辑窗，
---- 会话从未保存 ⇒ 不产生任何文件。
-function M.delete_current()
-	if not M.state.active_root then
-		vim.notify("[session] no active session", vim.log.levels.WARN)
-		return
-	end
-
-	local old_root = M.state.active_root
-	local specials = layout.capture_specials() -- 树宽等状态要在清场前记录
-
-	if not review_unsaved_buffers("deleting this session") then
-		return
-	end
-
-	local path = session_path_for(old_root)
-	if vim.fn.filereadable(path) == 1 then
-		os.remove(path) -- 只删当前激活的这一份；同目录其他分支变体是独立会话，不受影响
-	end
-
-	teardown()
-
-	-- 落一个缓冲会话：根目录不变、从未保存 ⇒ 不产生文件
-	pcall(vim.cmd.cd, old_root)
-	layout.ensure_edit_window(specials)
-	M.state.active_root = old_root
-	M.state.dirty = false
-	vim.notify(("[session] deleted; fresh buffer session at %s"):format(old_root), vim.log.levels.INFO)
-end
-
---- 通过选择器删除其他会话
-function M.delete_by_picker()
-	local items = vim.tbl_filter(function(s)
-		return s.dir ~= M.state.active_root
-	end, M.list())
-	if #items == 0 then
-		vim.notify("[session] no other sessions", vim.log.levels.WARN)
-		return
-	end
-	vim.ui.select(items, {
-		prompt = "Delete session: ",
-		format_item = format_item,
-	}, function(item)
-		if item then
-			local c = ask(("Delete session S%d (%s)?"):format(item.index, item.dir), "&Yes\n&No", 2)
-			if c == 1 then
-				os.remove(item.file)
-				vim.notify(("[session] deleted S%d (%s)"):format(item.index, item.dir), vim.log.levels.INFO)
-			end
-		end
-	end)
-end
-
--- ===== cd 家族 =====
-
---- :cd 智能路由：
----   目标有会话        → 切换过去
----   目标是 git 仓库根 → 新建会话并切入
----   其余              → 临时换目录（cd! 语义，重启后回到会话根）
-function M.smart_cd(dir)
-	dir = M.normalize(dir)
-	if vim.fn.isdirectory(dir) == 0 then
-		vim.notify(("[session] not a directory: %s"):format(dir), vim.log.levels.ERROR)
-		return
-	end
-	-- 目标已有会话？
-	for _, s in ipairs(M.list()) do
-		if s.dir == dir then
-			M.open(dir)
-			return
-		end
-	end
-	-- git 仓库根 → 新建会话
-	local top = vim.fn.systemlist({ "git", "-C", dir, "rev-parse", "--show-toplevel" })
-	if vim.v.shell_error == 0 and top[1] and M.normalize(top[1]) == dir then
-		M.open(dir)
-		return
-	end
-	M.cd_keep(dir)
-end
-
---- 仅临时换目录：会话保持原根，重启后仍回到会话根
-function M.cd_keep(dir)
-	vim.cmd.cd(dir)
-	vim.notify(("[session] temp cwd -> %s (session root unchanged)"):format(M.normalize(dir)), vim.log.levels.INFO)
-end
-
---- :cdw 会话搬家：旧会话文件改名到新根，buffer 原样保留
-function M.cd_move(dir)
-	dir = M.normalize(dir)
-	if vim.fn.isdirectory(dir) == 0 then
-		vim.notify(("[session] not a directory: %s"):format(dir), vim.log.levels.ERROR)
-		return
-	end
-	local old_root = M.state.active_root
-	if old_root and old_root ~= dir then
-		local old_path = session_path_for(old_root)
-		if vim.fn.filereadable(old_path) == 1 then
-			os.rename(old_path, session_path_for(dir)) -- POSIX rename 天然覆盖同名目标
-		end
-	end
-	vim.cmd.cd(dir)
-	local adopted = old_root == nil
-	M.state.active_root = dir
-	vim.notify(
-		adopted and ("[session] adopted new root: %s"):format(dir) or ("[session] moved to %s (buffers kept)"):format(dir),
-		vim.log.levels.INFO
-	)
-end
-
--- ===== 数量上限与 LRU 驱逐 =====
-
 function M.get_max()
 	return load_settings().max_sessions
 end
 
---- 设置会话数量上限；n<=0 或省略表示不限制。设置立即生效并触发驱逐检查
 function M.set_max(n)
 	local settings = load_settings()
 	if n and n > 0 then
@@ -448,7 +491,7 @@ function M.set_max(n)
 	M.evict()
 end
 
---- LRU 驱逐：超出上限时从最老的开始删除（活动会话豁免），逐个告警
+--- LRU 驱逐：超出上限从最老开始删除（活动会话豁免），逐个告警
 function M.evict()
 	local max = M.get_max()
 	if not max or max <= 0 then
@@ -458,73 +501,110 @@ function M.evict()
 	if #list <= max then
 		return
 	end
-	local active_file = M.state.active_root and session_path_for(M.state.active_root) or nil
 	local excess = #list - max
-	-- 从最老开始（列表升序），跳过活动会话
-	for _, s in ipairs(list) do
+	for _, s in ipairs(list) do -- 升序 = 最老在前
 		if excess <= 0 then
 			break
 		end
-		if s.file ~= active_file then
+		if not (M.state.active_root and M.same_path(s.dir, M.state.active_root)) then
 			os.remove(s.file)
+			local idx = load_index().sessions
+			for i = #idx, 1, -1 do
+				if idx[i].file == s.file then
+					table.remove(idx, i)
+				end
+			end
 			vim.notify(("Session%d is aborted: (%s)"):format(s.index, s.dir), vim.log.levels.WARN)
 			excess = excess - 1
 		end
 	end
+	save_index()
 end
 
 -- ===== 状态栏 =====
 
---- lualine 组件取值：S<序号>:<短名>；无活动会话返回空串
 function M.statusline()
 	local root = M.state.active_root
 	if not root then
 		return ""
 	end
-	local idx = nil
+	local idx, name = nil, vim.fs.basename(root)
 	for _, s in ipairs(M.list()) do
-		if s.dir == root then
+		if M.same_path(s.dir, root) then
 			idx = s.index
+			name = vim.fs.basename(root)
 			break
 		end
 	end
-	local name = vim.fs.basename(root)
 	if idx then
 		return ("󰆏 S%d:%s"):format(idx, name)
 	end
-	return ("󰆏 %s"):format(name) -- 尚未落盘的新会话没有序号
+	return ("󰆏 %s"):format(name)
 end
 
---- 选择器条目格式：S<序号> <目录>[ ⟨分支⟩]
-local function format_item(it)
-	return ("S%d %s%s"):format(it.index, it.dir, it.branch and ("  ⟨" .. it.branch .. "⟩") or "")
+-- ===== 迁移与注册 =====
+
+--- 旧版 %编码 文件名的尽力解码（仅一次性迁移使用）
+local function legacy_decode(file)
+	local name = vim.fs.basename(file):match("^(.*)%.vim$")
+	if not name or not name:find("%%") then
+		return nil -- 新体系 id 命名或无法识别
+	end
+	local parts = vim.split(name, "%%", { plain = true })
+	local dir = parts[1]:gsub("%%", "/")
+	if jit.os == "Windows" then
+		dir = dir:gsub("^(%w)/", "%1:/")
+	end
+	return { dir = dir, branch = parts[2] }
 end
 
---- 会话选择器（:Sessions 与键位共用）
+--- 把旧格式会话导入名册（幂等：已在名册中的文件跳过）
+local function import_legacy()
+	local changed = false
+	for _, file in ipairs(vim.fn.glob(sessions_dir .. "*.vim", true, true)) do
+		local known = false
+		for _, e in ipairs(load_index().sessions) do
+			if e.file == file then
+				known = true
+				break
+			end
+		end
+		if known then
+			goto continue
+		end
+		local dec = legacy_decode(file)
+		if dec then
+			table.insert(_index.sessions, { id = new_id(), dir = dec.dir, branch = dec.branch, file = file })
+			changed = true
+		end
+		::continue::
+	end
+	if changed then
+		save_index()
+	end
+end
+
 function M.pick()
 	local items = M.list()
 	if #items == 0 then
 		vim.notify("[session] no sessions yet", vim.log.levels.WARN)
 		return
 	end
-	vim.ui.select(items, {
-		prompt = "Switch to session: ",
-		format_item = format_item,
-	}, function(item)
+	vim.ui.select(items, { prompt = "Switch to session: ", format_item = format_item }, function(item)
 		if item then
 			M.open(item.dir)
 		end
 	end)
 end
 
--- ===== 命令注册 =====
-
 function M.setup()
-	-- 脏追踪（语义：只要本生命周期内发生过任何文本修改或写盘，会话就算"被使用过"）
-	-- - BufWritePost：写盘
-	-- - TextChanged(I)：任何文本变更（包括后来被 undo 回退的——修改过就是修改过，
-	--   这类会话退出时一律保留，不会被当成"只读/空会话"丢弃）
+	math.randomseed(os.time() + (uv.getpid() or 0))
+	load_index()
+	import_legacy()
+
 	local grp = vim.api.nvim_create_augroup("session-manager", { clear = true })
+
+	-- 脏追踪（BufWritePost=写盘；TextChanged(I)=任何文本修改，含后续 undo 的）
 	vim.api.nvim_create_autocmd({ "BufWritePost", "TextChanged", "TextChangedI" }, {
 		group = grp,
 		pattern = "*",
@@ -533,6 +613,16 @@ function M.setup()
 		end,
 	})
 
+	-- 退出落盘（替代 persistence 的无条件保存；非脏不产生任何文件）
+	vim.api.nvim_create_autocmd("VimLeavePre", {
+		group = grp,
+		pattern = "*",
+		callback = function()
+			M.persist_on_exit()
+		end,
+	})
+
+	-- ===== 命令 =====
 	vim.api.nvim_create_user_command("Sessions", function()
 		M.pick()
 	end, { desc = "Pick and switch to a session" })
@@ -543,11 +633,15 @@ function M.setup()
 			return
 		end
 		local d = M.normalize(vim.fn.expand(dir))
-		-- 同目录(+分支变体)只允许一个会话；重复创建直接报错，切换请走 :Sessions/:cd
-		local existing = sessions_for_dir(d)
+		if vim.fn.isdirectory(d) == 0 then
+			vim.notify(("[session] not a directory: %s"):format(d), vim.log.levels.ERROR)
+			return
+		end
+		local existing = entries_for_dir(d)
 		if #existing > 0 then
+			local label = d .. (existing[1].branch and (" ⟨" .. existing[1].branch .. "⟩") or "")
 			vim.notify(
-				("[session] already exists for %s (%s) — use :Sessions or :cd to switch"):format(d, format_item(existing[1])),
+				("[session] already exists for %s — use :Sessions or :cd to switch"):format(label),
 				vim.log.levels.ERROR
 			)
 			return
@@ -564,45 +658,41 @@ function M.setup()
 			M.delete_current()
 		else
 			local want = M.normalize(vim.fn.expand(o.args))
-			for _, s in ipairs(M.list()) do
-				if s.dir == want then
-					local c = ask(("Delete session S%d (%s)?"):format(s.index, s.dir), "&Yes\n&No", 2)
-					if c == 1 then
-						os.remove(s.file)
-						vim.notify(("[session] deleted S%d (%s)"):format(s.index, s.dir), vim.log.levels.INFO)
+			local hit = M.newest_entry_for_dir(want)
+			if hit then
+				local c = ask(("Delete session (%s)?"):format(hit.dir), "&Yes\n&No", 2)
+				if c == 1 then
+					os.remove(hit.file)
+					local idx = load_index().sessions
+					for i = #idx, 1, -1 do
+						if idx[i].file == hit.file then
+							table.remove(idx, i)
+						end
 					end
-					return
+					save_index()
+					vim.notify(("[session] deleted (%s)"):format(hit.dir), vim.log.levels.INFO)
 				end
+			else
+				vim.notify(("[session] no session for %s"):format(want), vim.log.levels.WARN)
 			end
-			vim.notify(("[session] no session for %s"):format(want), vim.log.levels.WARN)
 		end
 	end, { nargs = "?", bang = true, complete = function(_, line)
 		return vim.tbl_map(function(s)
 			return s.dir
 		end, M.list())
-	end, desc = "Delete current (no arg), other by name (arg) or via picker (!)" })
+	end, desc = "Delete current (no arg), by dir (arg) or via picker (!)" })
 
 	vim.api.nvim_create_user_command("SessionMax", function(o)
 		if o.args == "" then
-			local m = M.get_max()
-			vim.notify("[session] max_sessions = " .. (m or "unlimited"), vim.log.levels.INFO)
+			vim.notify("[session] max_sessions = " .. (M.get_max() or "unlimited"), vim.log.levels.INFO)
 		else
 			M.set_max(tonumber(o.args))
 		end
 	end, { nargs = "?", desc = "Show/set max session count (persisted)" })
 
-	-- :cd / :cdw 精确改写（:cd! 保持原生）
-	local function abbrev_exact(from, to)
-		vim.cmd(("cnoreabbrev <expr> %s getcmdtype() == ':' && getcmdline() == '%s' ? '%s' : '%s'"):format(
-			from,
-			from,
-			to,
-			from
-		))
-	end
 	vim.api.nvim_create_user_command("SmartCd", function(o)
 		if o.args == "" then
-			vim.cmd.cd() -- 裸 :cd 维持原生（回 $HOME）
+			vim.cmd.cd()
 		else
 			M.smart_cd(vim.fn.expand(o.args))
 		end
@@ -616,10 +706,31 @@ function M.setup()
 		end
 	end, { nargs = 1, complete = "dir", desc = ":cdw move current session root" })
 
+	local function abbrev_exact(from, to)
+		vim.cmd(("cnoreabbrev <expr> %s getcmdtype() == ':' && getcmdline() == '%s' ? '%s' : '%s'"):format(
+			from,
+			from,
+			to,
+			from
+		))
+	end
 	abbrev_exact("cd", "SmartCd")
 	abbrev_exact("cdw", "SmartCdMove")
 
 	M.evict()
+end
+
+--- 退出落盘入口（VimLeavePre）：先走既有 SavePre 钩子链（关树/清幻影/chdir 根），再按脏门控写盘
+function M.persist_on_exit()
+	if not (M.state.active_root and M.is_dirty()) then
+		return -- 非脏：什么都不写，纯浏览自动丢弃
+	end
+	M.fire_save_pre() -- 关树 / 清幻影 / chdir 回会话根
+	local root = M.normalize(M.state.active_root)
+	local entry = M.newest_entry_for_dir(root) or create_entry(root)
+	write_session(entry)
+	M.state.dirty = false
+	M.fire_save_post()
 end
 
 return M

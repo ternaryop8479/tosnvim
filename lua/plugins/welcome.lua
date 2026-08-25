@@ -9,10 +9,6 @@ return {
 	"nvimdev/dashboard-nvim",
 	lazy = true,
 	event = "VimEnter",
-	dependencies = {
-		"nvim-tree/nvim-web-devicons",
-		"folke/persistence.nvim",
-	},
 	config = function()
 		-- 仅在无文件参数启动时启用（nvim file.xxx 打开文件时不显示欢迎页）
 		if vim.fn.argc() > 0 then

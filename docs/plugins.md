@@ -47,10 +47,7 @@
 
 ## 会话
 
-| 插件 | 作用 | 加载 |
-|---|---|---|
-| folke/persistence.nvim | mksession 存储层（编排逻辑全部在自研 utils/session.lua） | BufReadPre |
-| folke/persistence 已被 utils/session.lua 全权编排 | 切换/新建/删除/LRU 见 [session-system.md](session-system.md) | — |
+无第三方插件 —— 自研 `lua/utils/session.lua`（详见 [session-system.md](session-system.md)）。
 
 ## Git
 
@@ -72,4 +69,5 @@
 
 lspkind（死代码）· clangd_extensions（未使用）· hex.nvim · jghauser/mkdir.nvim
 （功能被工作流取代）· mini.nvim 套件（仅为图标，过重）· williamboman/* 旧仓库地址
-（迁至 mason-org）· tpope/vim-surround（停更，换 kylechui 维护版）
+（迁至 mason-org）· tpope/vim-surround（停更，换 kylechui 维护版）· folke/persistence.nvim
+（被自研 UUID+索引 会话管理器取代，跨平台且支持多会话/目录）

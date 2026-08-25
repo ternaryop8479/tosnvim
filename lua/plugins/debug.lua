@@ -38,7 +38,9 @@ return {
 			local dap = require("dap")
 
 			local function pick_program()
-				return vim.fn.input("Path to executable: ", vim.fn.getcwd() .. "/", "file")
+				-- 规范化到不含尾部分隔符的绝对目录，跨平台安全拼接
+				local cwd = vim.fn.fnamemodify(vim.fn.getcwd(), ":p:h")
+				return vim.fn.input("Path to executable: ", cwd .. "/", "file")
 			end
 
 			-- 可选：codelldb 已安装时优先使用

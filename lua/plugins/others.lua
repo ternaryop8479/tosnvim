@@ -93,12 +93,6 @@ return {
 		},
 	},
 
-	-- 会话存储层：切换/新建/删除/LRU 等编排逻辑见 utils/session.lua，
-	-- 键位在 mappings.lua 的 <leader>S 组
-	{
-		"folke/persistence.nvim",
-		lazy = true,
-		event = "BufReadPre",
-		opts = {},
-	},
+	-- 会话存储已由自研 utils/session.lua 全权接管（UUID+索引名册，跨平台），
+	-- persistence.nvim 已移除；编排逻辑见 docs/session-system.md
 }
