@@ -230,7 +230,9 @@ map("n", "<leader>gl", "<cmd>Telescope git_commits<cr>", { desc = "Git log (floa
 map("n", "<leader>gb", "<cmd>Telescope git_branches<cr>", { desc = "Git branches (float)" })
 
 -- ===== LSP =====
--- 格式化移至 <leader>lf（原 <leader>f 让位给 find 分组）
+-- 格式化：恢复 <leader>f 习惯键位（与 <leader>ff 等查找键共存——
+-- 停顿 timeoutlen 即格式化，快速连打 ff 则是 find_files）；<leader>lf 保留为别名
+map({ "n", "v" }, "<leader>f", vim.lsp.buf.format, { desc = "Format buffer" })
 map({ "n", "v" }, "<leader>lf", vim.lsp.buf.format, { desc = "LSP format buffer" })
 map("n", "<leader>lr", vim.lsp.buf.references, { desc = "LSP references" })
 map("n", "<leader>rn", vim.lsp.buf.rename, { desc = "LSP rename symbol" })
