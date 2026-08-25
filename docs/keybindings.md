@@ -19,7 +19,7 @@ Leader = `空格`，LocalLeader = `\`。
 |---|---|---|
 | `Tab` / `S-Tab` ≡ `<C-i>`/`<C-o>` | normal | 下一个 / 上一个 buffer。⚠️ 覆盖 jumplist 前跳 `<C-i>`（与 Tab 同键） |
 | `S-h` / `S-l` | normal | 同上的别名 |
-| `<leader>bd` | normal | 智能 关闭当前 buffer：未修改直接关；有修改弹 Save/Discard/Cancel；先跳相邻 buffer 保证窗口尺寸稳定 |
+| `<leader>bq` | normal | 智能 关闭当前 buffer：未修改直接关；有修改弹 Save/Discard/Cancel；先跳相邻 buffer 保证窗口尺寸稳定 |
 | `<leader>qq` | normal | 退出 Neovim（`:confirm qa`） |
 | `<C-h/j/k/l>` | normal | 窗口间跳转 |
 | `<C-h/j/k/l>` | terminal | 同上（自动先退出终端模式） |

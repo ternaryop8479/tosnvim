@@ -75,7 +75,7 @@ local function close_buffer_smart(discard_if_modified)
 	vim.cmd(will_force and ("bdelete! " .. cur) or ("bdelete " .. cur))
 	return true
 end
-map("n", "<leader>bd", function()
+map("n", "<leader>bq", function()
 	close_buffer_smart(false)
 end, { desc = "Close buffer (smart)" })
 map("n", "<leader>qq", "<cmd>confirm qa<cr>", { desc = "Quit Neovim" })
