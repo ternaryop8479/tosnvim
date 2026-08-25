@@ -63,11 +63,11 @@
 | folke/which-key.nvim | 键位提示面板 + leader 分组 | VeryLazy |
 | nvim-telescope/telescope.nvim + fzf-native | 模糊查找（fzf 原生排序器） | cmd Telescope |
 | MeanderingProgrammer/render-markdown.nvim | markdown 所见即所得渲染 | ft markdown |
+| jghauser/mkdir.nvim | 保存时自动创建缺失父目录 | BufNewFile |
 | mfussenegger/nvim-dap 系列 | 调试三件套（详见 [debugging.md](debugging.md)） | keys F5/F9/F10/F11/S-F11/leader-du |
 
 ## 已移除的历史插件（原因备忘）
 
-lspkind（死代码）· clangd_extensions（未使用）· hex.nvim · jghauser/mkdir.nvim
-（功能被工作流取代）· mini.nvim 套件（仅为图标，过重）· williamboman/* 旧仓库地址
+lspkind（死代码）· clangd_extensions（未使用）· hex.nvim· mini.nvim 套件（仅为图标，过重）· williamboman/* 旧仓库地址
 （迁至 mason-org）· tpope/vim-surround（停更，换 kylechui 维护版）· folke/persistence.nvim
 （被自研 UUID+索引 会话管理器取代，跨平台且支持多会话/目录）

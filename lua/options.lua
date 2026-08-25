@@ -49,8 +49,9 @@ opt.undofile = true -- 持久化撤销历史
 opt.undodir = vim.fn.stdpath("state") .. "/undo"
 vim.fn.mkdir(vim.o.undodir, "p")
 
--- 会话内容：不保存终端（避免恢复会话时自动弹出终端窗口）
-opt.sessionoptions = { "blank", "buffers", "curdir", "folds", "tabpages", "winsize" }
+-- 会话内容：不保存终端；不保存「blank」（未命名空 buffer）——
+-- 否则 :new 产生的临时草稿窗会在重启后变成幽灵标签页
+opt.sessionoptions = { "buffers", "curdir", "folds", "tabpages", "winsize" }
 
 -- 折叠：基于 treesitter 表达式，默认全部展开
 opt.foldmethod = "expr"

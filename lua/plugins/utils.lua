@@ -12,4 +12,12 @@ return {
 			completions = { lsp = { enabled = true } },
 		},
 	},
+	{
+		"jghauser/mkdir.nvim",
+		-- 保存时自动创建不存在的父目录。
+		-- 用 VeryLazy 而非 BufNewFile 触发：编辑深层新路径时 :edit 本身就会
+		-- 失败（父目录不存在），BufNewFile 根本来不及加载插件
+		lazy = true,
+		event = "VeryLazy",
+	},
 }
