@@ -406,16 +406,53 @@ end
 
 -- ===== cd 家族 =====
 -- 设计决定：:cd 回归原生语义（仅换工作目录），与会话系统完全解耦。
--- 会话的加载只有显式入口：:SessionSwitch / :SessionGoto / 欢迎页按钮。
+-- 会话的加载只有显式入口：:SessionSwitch（可带目录参数）/ 欢迎页按钮。
 
---- 加载【当前工作目录】的会话；无会话时提示
-function M.open_here()
-	local dir = M.normalize(vim.fn.getcwd())
-	if not M.newest_entry_for_dir(dir) then
-		vim.notify("[session] no session for current directory", vim.log.levels.WARN)
+--- 移动当前会话的根目录（原 :cdw 语义）：名册字段更新，buffer 与内容文件不动。
+--- 无活动会话时为「收养」语义：在目标目录建立新条目并激活。
+--- 目标目录已拥有会话时拒绝执行，避免两条目指向同一根。
+function M.cd_move(dir)
+	dir = M.normalize(dir)
+	if vim.fn.isdirectory(dir) == 0 then
+		vim.notify(("[session] not a directory: %s"):format(dir), vim.log.levels.ERROR)
 		return
 	end
-	M.open(dir)
+	local old_root = M.state.active_root
+	local adopted = old_root == nil
+	if not adopted and M.same_path(old_root, dir) then
+		vim.cmd.cd(dir) -- 同根：仅换目录
+		return
+	end
+	-- 目标目录已拥有会话时拒绝，避免两条目指向同一根
+	if #entries_for_dir(dir) > 0 then
+		vim.notify(
+			("[session] %s already owns a session — switch with :SessionSwitch instead"):format(dir),
+			vim.log.levels.ERROR
+		)
+		return
+	end
+
+	local entry
+	if adopted then
+		entry = create_entry(dir)
+	else
+		-- 活动会话可能仍是「缓冲会话」（尚未落过盘）——此时在新根补建条目
+		entry = M.newest_entry_for_dir(old_root) or create_entry(dir)
+		entry.dir = dir
+	end
+	-- 内容文件缺失（缓冲会话）时立即落一份快照，
+	-- 否则条目会因 fs_stat 过滤而对列表/路由不可见
+	if not uv.fs_stat(entry.file) then
+		write_session(entry)
+	end
+	save_index()
+
+	vim.cmd.cd(dir)
+	M.state.active_root = dir
+	vim.notify(
+		adopted and ("[session] adopted new root: %s"):format(dir) or ("[session] moved to %s (buffers kept)"):format(dir),
+		vim.log.levels.INFO
+	)
 end
 
 --- 列出全部会话（非交互，单条通知）
@@ -432,7 +469,7 @@ function M.list_notify()
 	vim.notify("Sessions:\n" .. table.concat(lines, "\n"), vim.log.levels.INFO)
 end
 
---- 目录变更时的会话发现提示：落在有会话的目录时告知可 :SessionGoto 加载
+--- 目录变更时的会话发现提示：落在有会话的目录时告知可 :SessionSwitch . 加载
 local function setup_dirchanged_notice(grp)
 	vim.api.nvim_create_autocmd("DirChanged", {
 		group = grp,
@@ -450,7 +487,7 @@ local function setup_dirchanged_notice(grp)
 				end
 			end
 			if best then
-				vim.notify(("[session] found %s here — :SessionGoto to load"):format(format_item(best)), vim.log.levels.INFO)
+				vim.notify(("[session] found %s here — :SessionSwitch . to load"):format(format_item(best)), vim.log.levels.INFO)
 			end
 		end,
 	})
@@ -626,26 +663,34 @@ function M.setup()
 		end,
 	})
 
-	-- 目录变更提示：落在有会话的目录时告知可 :SessionGoto 加载
+	-- 目录变更提示：落在有会话的目录时告知可 :SessionSwitch . 加载
 	setup_dirchanged_notice(grp)
 
 	-- ===== 命令（统一 Session 前缀）=====
-	vim.api.nvim_create_user_command("SessionSwitch", function()
-		M.pick()
-	end, { desc = "Pick and switch to a session" })
-
-	vim.api.nvim_create_user_command("SessionGoto", function(o)
+	vim.api.nvim_create_user_command("SessionSwitch", function(o)
 		if o.args == "" then
-			M.open_here()
-		else
-			local d = M.normalize(vim.fn.expand(o.args))
-			if not M.newest_entry_for_dir(d) then
-				vim.notify(("[session] no session for %s"):format(d), vim.log.levels.WARN)
-				return
-			end
-			M.open(d)
+			M.pick()
+			return
 		end
-	end, { nargs = "?", complete = "dir", desc = "Load the session of a directory (default: cwd)" })
+		local d = M.normalize(vim.fn.expand(o.args))
+		if not M.newest_entry_for_dir(d) then
+			vim.notify(("[session] no session for %s"):format(d), vim.log.levels.WARN)
+			return
+		end
+		M.open(d)
+	end, { nargs = "?", complete = function(_, line)
+		return vim.tbl_map(function(s)
+			return s.dir
+		end, M.list())
+	end, desc = "Pick a session (no arg) or switch to a directory's session" })
+
+	vim.api.nvim_create_user_command("SessionCd", function(o)
+		if o.args == "" then
+			vim.notify("[session] :SessionCd requires a directory", vim.log.levels.WARN)
+			return
+		end
+		M.cd_move(vim.fn.expand(o.args))
+	end, { nargs = 1, complete = "dir", desc = "Move current session root (former :cdw)" })
 
 	vim.api.nvim_create_user_command("SessionList", function()
 		M.list_notify()
@@ -665,7 +710,7 @@ function M.setup()
 		if #existing > 0 then
 			local label = d .. (existing[1].branch and (" ⟨" .. existing[1].branch .. "⟩") or "")
 			vim.notify(
-				("[session] already exists for %s — use :SessionSwitch or :SessionGoto"):format(label),
+				("[session] already exists for %s — use :SessionSwitch"):format(label),
 				vim.log.levels.ERROR
 			)
 			return

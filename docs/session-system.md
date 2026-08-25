@@ -37,8 +37,8 @@ mksession 文件的读写时机、多会话名册、cd 路由、删除审阅、L
 
 | 命令/键 | 作用 |
 |---|---|
-| `<leader>Ss` / `:SessionSwitch` | 选择器切换会话 |
-| `<leader>Sg` / `:SessionGoto [dir]` | 加载当前目录（或指定目录）的会话；无会话仅提示不新建 |
+| `<leader>Ss` / `:SessionSwitch [dir]` | 切换会话：无参=选择器；带目录=直接切到该目录的会话 |
+| `<leader>Sg` / `:SessionCd <dir>` | **移动当前会话根目录**（原 :cdw 语义；目标已有会话则拒绝） |
 | `<leader>Sl` / `:SessionList` | 非交互通知列出全部会话 |
 | `<leader>Sn` / `:SessionNew [dir]` | 新建会话（同目录+分支已存在则**报错**） |
 | `<leader>Sd` / `:SessionDelete` | 删除**当前**会话（含未保存审阅流，见下） |
@@ -52,8 +52,9 @@ mksession 文件的读写时机、多会话名册、cd 路由、删除审阅、L
 `:cd` 是**纯切换工作目录**，与会话系统完全解耦：
 
 - 落在存在会话的目录时，仅弹 INFO 提示告知（如
-  `[session] found S1 /path here — :SessionGoto to load`），不会自动切换
-- 要加载该目录的会话：`:SessionGoto`（无参=当前目录）
+  `[session] found S1 /path here — :SessionSwitch . to load`），不会自动切换
+- 要加载该目录的会话：`:SessionSwitch .`（或带完整路径）
+- 要把**当前**会话搬到该目录：`:SessionCd <dir>`
 - `:cdw` / `:cd!` 特殊语义已废除；临时浏览后编辑的内容属于
   "无主 buffer"，退出即失（审阅流只保护活动会话内的修改）
 
