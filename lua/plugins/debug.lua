@@ -26,6 +26,12 @@ return {
 			{ "<S-F11>", function()
 				require("dap").step_out()
 			end, desc = "DAP step out" },
+			{ "<leader>dq", function()
+				local dap = require("dap")
+				pcall(function() dap.terminate() end)
+				pcall(function() require("dapui").close() end)
+				vim.notify("[dap] terminated", vim.log.levels.INFO)
+			end, desc = "DAP quit (terminate + close UI)" },
 			{ "<leader>du", function()
 				require("dapui").toggle()
 			end, desc = "Toggle DAP UI" },
@@ -104,7 +110,17 @@ return {
 			"nvim-neotest/nvim-nio", -- dap-ui 必需依赖
 		},
 		config = function()
-			require("dapui").setup()
+			require("dapui").setup({
+				-- 全部面板放【右列】垂直堆叠：不与左侧目录树争抢宽度，
+				-- 调试结束后左列布局零扰动（文件窗口宽度不受影响）
+				layouts = {
+					{
+						elements = { "scopes", "stack", "watches", "breakpoints", "repl" },
+						size = 45,
+						position = "right",
+					},
+				},
+			})
 		end,
 	},
 	{

@@ -10,7 +10,7 @@ return {
 				{ "<leader>f", group = "+find" },
 				{ "<leader>g", group = "+git" },
 				{ "<leader>l", group = "+lsp" },
-				{ "<leader>S", group = "+session" },
+				{ "<leader>s", group = "+session" },
 				{ "<leader>x", group = "+diagnostics" },
 				{ "<leader>qq", desc = "Quit Neovim" },
 			},

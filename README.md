@@ -39,9 +39,6 @@ git clone git@github.com:ternaryop8479/tosnvim.git ~/.config/nvim
 #    - Mason 按需补齐缺失的 LSP server（系统已有的不会重复装）
 ```
 
-可选优化：网络不佳时可在启动安装前导出代理
-（`export ALL_PROXY=socks5://127.0.0.1:40000`），仅影响首次插件/pull 下载。
-
 ## 文档索引
 
 | 文档 | 内容 |

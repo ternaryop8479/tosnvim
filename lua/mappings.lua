@@ -164,12 +164,12 @@ abbrev_exact("wq", "SmartWriteQuit")
 abbrev_exact("wq!", "SmartWriteQuit!")
 
 -- ===== 会话管理 =====
-map("n", "<leader>Ss", "<cmd>SessionSwitch<cr>", { desc = "Switch session" })
-map("n", "<leader>Sg", ":SessionCd ", { desc = "Move session root (input dir)" })
-map("n", "<leader>Sl", "<cmd>SessionList<cr>", { desc = "List sessions" })
-map("n", "<leader>Sn", "<cmd>SessionNew<cr>", { desc = "New session" })
-map("n", "<leader>Sd", "<cmd>SessionDelete<cr>", { desc = "Delete current session" })
-map("n", "<leader>SD", "<cmd>SessionDelete!<cr>", { desc = "Delete other session" })
+map("n", "<leader>ss", "<cmd>SessionSwitch<cr>", { desc = "Switch session" })
+map("n", "<leader>sg", ":SessionCd ", { desc = "Move session root (input dir)" })
+map("n", "<leader>sl", "<cmd>SessionList<cr>", { desc = "List sessions" })
+map("n", "<leader>sn", "<cmd>SessionNew<cr>", { desc = "New session" })
+map("n", "<leader>sd", "<cmd>SessionDelete<cr>", { desc = "Delete current session" })
+map("n", "<leader>sD", "<cmd>SessionDelete!<cr>", { desc = "Delete other session" })
 
 -- ===== 窗口导航 =====
 local win_nav = { h = "h", j = "j", k = "k", l = "l" }
