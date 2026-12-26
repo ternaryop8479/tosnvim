@@ -51,6 +51,17 @@ M.servers = {
 }
 
 function M.setup()
+	vim.diagnostic.config({
+		virtual_text = {
+			source = "if_many",
+			prefix = "●",
+			spacing = 4;
+		},
+		signs = true,
+		underline = true,
+		update_in_insert = false,
+		severity_sort = true,
+	})
 	-- enable 是廉价的注册操作：按 filetype 在 buffer 打开时惰性附着，
 	-- 未安装的服务器不会报错，只是暂不附着
 	vim.lsp.enable(M.servers)
